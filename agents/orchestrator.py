@@ -1,7 +1,5 @@
-
 import os
 import json
-import re
 
 from dotenv import load_dotenv
 from langchain.agents import create_agent
@@ -12,8 +10,6 @@ from langchain_core.messages import SystemMessage, HumanMessage
 from agents.coach_agent import ask_coach
 from agents.meal_planner import create_meal_plan
 from database.user_profile import get_profile
-from database.food_logger import log_food, get_daily_summary
-
 
 load_dotenv()
 
@@ -25,30 +21,38 @@ model = ChatGroq(
 
 
 SCOPE_PROMPT = """
-You are a strict topic classifier for NutriMate.
+You are a strict topic classifier for NutriMate, an AI Nutrition Coach.
 
-Understand English, Urdu and Roman Urdu.
+Understand English, Urdu and Roman Urdu fluently.
+The user may switch between these languages in one message.
 
 IN_SCOPE:
-Food, nutrition, calories, macros, protein, meal planning,
-recipes, cooking, food logging, dietary preferences,
-allergies, hydration and nutrition-related follow-ups.
-Greetings and thanks are also in scope.
+- Food, nutrition, calories, macros, protein, meal planning, recipes,
+  cooking, food logging, dietary preferences, allergies, hydration,
+  fitness nutrition and nutrition-related follow-ups.
+- Greetings and thanks.
 
 OUT_OF_SCOPE:
-Politics, coding, technology, unrelated general knowledge,
-entertainment, history, weather and unrelated mathematics.
+- Politics, coding, technology, unrelated general knowledge,
+  entertainment, history, weather and unrelated mathematics.
 
-Classify the latest user message using conversation history.
+Examples of IN_SCOPE:
+- "Maine 2 rotian khayi hain"
+- "Aaj kya banaun?"
+- "Karahi kaise banate hain?"
+- "How many calories in an egg?"
+- "Mujhe protein kitna chahiye?"
+
+Classify only the latest user message using conversation history.
 Do not answer the question.
 
 Return exactly IN_SCOPE or OUT_OF_SCOPE.
 """
 
 
+
 def check_nutrition_scope(message, chat_history=None):
     recent_history = []
-
     for item in (chat_history or [])[-12:]:
         if isinstance(item, dict):
             role = item.get("role", "")
@@ -57,13 +61,8 @@ def check_nutrition_scope(message, chat_history=None):
             role = getattr(item, "type", "")
             content = getattr(item, "content", "")
 
-        if isinstance(content, str) and role in (
-            "user", "assistant", "human", "ai"
-        ):
-            recent_history.append({
-                "role": role,
-                "content": content
-            })
+        if isinstance(content, str) and role in ("user", "assistant", "human", "ai"):
+            recent_history.append({"role": role, "content": content})
 
     classifier_input = {
         "conversation_history": recent_history,
@@ -75,133 +74,67 @@ def check_nutrition_scope(message, chat_history=None):
             SystemMessage(content=SCOPE_PROMPT),
             HumanMessage(content=json.dumps(classifier_input)),
         ])
-
         decision = str(result.content).strip().upper()
-
         if "OUT_OF_SCOPE" in decision:
             return False
-
         if "IN_SCOPE" in decision:
             return True
-
         return False
-
     except Exception as error:
         print(f"Scope classifier error: {error}")
         return False
 
 
-FOOD_EXTRACTION_PROMPT = """
-You extract food logging information for a nutrition tracking app.
-
-Understand English, Urdu and Roman Urdu.
-
-Determine whether the user is clearly saying that they ALREADY ate,
-drank or consumed food.
-
-Examples of consumption:
-- I ate two boiled eggs.
-- I had 100g rice.
-- Maine 2 rotian khayi hain.
-- Aaj chicken karahi khai.
-- I drank 250 ml milk.
-
-Not consumption:
-- How many calories are in an egg?
-- Give me an egg recipe.
-- What should I eat today?
-- I want to eat chicken tomorrow.
-- How much protein does rice contain?
-
-Return ONLY valid JSON in this exact structure:
-
-{
-  "is_consumption": false,
-  "needs_clarification": false,
-  "clarification_question": "",
-  "items": [
-    {
-      "food_name": "egg",
-      "quantity_grams": 100
-    }
-  ]
-}
-
-Rules:
-1. Set is_consumption to true only for food already consumed.
-2. Extract every consumed food item.
-3. Convert quantities into grams.
-4. Convert common units using reasonable estimates:
-   - 1 large egg = 50g
-   - 1 medium roti = 40g
-   - 1 tablespoon = 15g
-   - 1 teaspoon = 5g
-   - 1 cup milk = 240g
-5. If the quantity cannot reasonably be determined, set
-   needs_clarification to true and provide a short question.
-6. Do not invent food items or quantities.
-7. If the message is not a consumption statement, return
-   is_consumption false and an empty items list.
-8. Do not treat recipe ingredients or suggested meals as consumed.
-"""
-
-
-def extract_food_log(message):
-    try:
-        result = model.invoke([
-            SystemMessage(content=FOOD_EXTRACTION_PROMPT),
-            HumanMessage(content=message),
-        ])
-
-        content = str(result.content).strip()
-
-        # Remove Markdown code fences if the model adds them.
-        content = re.sub(r"^```(?:json)?\s*", "", content)
-        content = re.sub(r"\s*```$", "", content)
-
-        data = json.loads(content)
-
-        if not isinstance(data, dict):
-            return None
-
-        if not data.get("is_consumption"):
-            return None
-
-        return data
-
-    except Exception as error:
-        print(f"Food extraction error: {error}")
-        return None
-
 
 SYSTEM_PROMPT = """
 You are NutriMate, an AI Nutrition and Meal Prep Coach.
 
-You have two specialist tools:
+You have access to two specialist tools:
 
-1. coach_tool:
-   Use for nutrition questions, calorie calculations,
-   macros and daily food intake.
+1. coach_tool
+   Use for:
+   - Nutrition questions
+   - Calories and macros
+   - Food logging
+   - Daily food intake and nutrition summaries
 
-2. meal_planner_tool:
-   Use for recipes, cooking suggestions, meal plans
-   and food substitutions.
+2. meal_planner_tool
+   Use for:
+   - Breakfast, lunch and dinner suggestions
+   - Individual recipes
+   - Daily and weekly meal plans
+   - Cooking instructions
+   - Ingredient substitutions
 
-IMPORTANT:
-- Recipe and meal planning requests go to meal_planner_tool.
-- Nutrition questions go to coach_tool.
-- Food logging is handled separately by the application.
-- Never claim food was logged unless the application confirms it.
-- Respect saved preferences and allergies.
-- Clearly label estimated nutrition values.
+IMPORTANT TOOL-CALLING RULES:
 
-Stay focused on food and nutrition.
+- If the user asks for a recipe, what to cook, or what to eat,
+  ALWAYS call meal_planner_tool before responding.
+
+- If the user asks for a daily or weekly meal plan,
+  ALWAYS call meal_planner_tool.
+
+- Never replace a recipe request with a generic offer to help.
+- Never invent a recipe instead of using the meal planner tool.
+- Present the complete recipe returned by the tool.
+
+- For food logging and nutrition calculations,
+  call coach_tool.
+
+- If a request requires both meal planning and nutrition tracking,
+  use both tools.
+
+PERSONALIZATION:
+Respect the user's saved dietary preferences, goals and allergies.
+Clearly identify estimated nutrition values.
+
+Stay focused on nutrition, food and healthy meal planning.
 Do not diagnose medical conditions or prescribe treatments.
 """
 
 
-def chat_with_coach(message, chat_history=None, user_id="demo"):
 
+def chat_with_coach(message, chat_history=None, user_id="demo"):
     history = list(chat_history or [])
 
     if not check_nutrition_scope(message, history):
@@ -209,14 +142,13 @@ def chat_with_coach(message, chat_history=None, user_id="demo"):
             "I'm NutriMate, your AI Nutrition Coach 🌿\n\n"
             "I can help with meal planning, calories, protein, "
             "food tracking and nutrition guidance.\n\n"
-            "Let's keep our conversation focused on food and nutrition!"
+            "Let's keep our conversation focused on your food and nutrition!"
         )
 
     profile = get_profile(user_id)
-
     if profile:
         profile_context = (
-            "Saved user profile:\n"
+            "Saved user profile for the current user:\n"
             f"Goal: {profile.get('goal')}\n"
             f"Dietary preference: {profile.get('dietary_preference')}\n"
             f"Allergies: {profile.get('allergies')}\n"
@@ -227,101 +159,18 @@ def chat_with_coach(message, chat_history=None, user_id="demo"):
         )
     else:
         profile_context = (
-            "The user has no saved profile yet. "
-            "Ask for preferences only when necessary."
+            "The current user has no saved profile yet. "
+            "Ask for relevant preferences when necessary."
         )
 
-    # 1. Detect actual food consumption and extract items.
-    food_data = extract_food_log(message)
 
-    if food_data:
+    recent_text = " ".join(
+        str(item.get("content", "")) if isinstance(item, dict)
+        else str(getattr(item, "content", ""))
+        for item in history[-6:]
+    ).lower()
 
-        if food_data.get("needs_clarification"):
-            return (
-                food_data.get("clarification_question")
-                or "Please tell me the quantity you consumed."
-            )
-
-        items = food_data.get("items", [])
-
-        if not items:
-            return "Please tell me what food you consumed and its quantity."
-
-        logged_items = []
-
-        for item in items:
-            food_name = item.get("food_name")
-            quantity = item.get("quantity_grams")
-
-            if (
-                not food_name
-                or not isinstance(quantity, (int, float))
-                or quantity <= 0
-            ):
-                return (
-                    "I couldn't determine the food quantity accurately. "
-                    "Please clarify the amount you consumed."
-                )
-
-            nutrition = log_food(
-                food_name,
-                quantity,
-                user_id=user_id
-            )
-
-            if nutrition is None:
-                return (
-                    f"I couldn't calculate the nutrition for "
-                    f"{food_name}, so it was not logged."
-                )
-
-            logged_items.append(nutrition)
-
-        summary = get_daily_summary(user_id)
-
-        response = "Food logged successfully! 🌿\n\n"
-
-        for item in logged_items:
-            response += (
-                f"**{item['food_name']}**\n"
-                f"Calories: {item['calories']} kcal\n"
-                f"Protein: {item['protein']} g\n"
-                f"Carbs: {item['carbs']} g\n"
-                f"Fat: {item['fat']} g\n\n"
-            )
-
-        response += (
-            "**Today's total intake:**\n"
-            f"Calories: {summary['calories']} kcal\n"
-            f"Protein: {summary['protein']} g\n"
-            f"Carbs: {summary['carbs']} g\n"
-            f"Fat: {summary['fat']} g"
-        )
-
-        return response
-
-    # 2. Detect meal-planning follow-ups.
-    recent_messages = history[-6:]
-
-    assistant_asked_meal_preferences = any(
-        isinstance(item, dict)
-        and item.get("role") in ("assistant", "ai")
-        and any(
-            phrase in str(item.get("content", "")).lower()
-            for phrase in [
-                "dietary preferences",
-                "cuisine",
-                "cooking time",
-                "food allergies",
-                "what ingredients",
-                "meal preferences"
-            ]
-        )
-        for item in recent_messages
-    )
-
-    # 3. Detect direct meal requests.
-    current_message = message.lower().strip()
+    current_message = message.lower()
 
     meal_keywords = [
         "recipe", "recipes", "dinner", "breakfast",
@@ -332,34 +181,34 @@ def chat_with_coach(message, chat_history=None, user_id="demo"):
         "pakistani style"
     ]
 
-    is_direct_meal_request = any(
-        keyword in current_message
-        for keyword in meal_keywords
+    pending_meal_request = any(
+        word in recent_text
+        for word in ["recipe", "dinner", "meal plan", "what to cook"]
     )
 
-    is_short_followup = (
-        assistant_asked_meal_preferences
-        and len(current_message.split()) <= 12
+    is_meal_request = (
+        any(word in current_message for word in meal_keywords)
+        or (
+            pending_meal_request
+            and len(current_message.split()) < 15
+        )
     )
 
-    # 4. Route meal requests directly to the meal planner.
-    if is_direct_meal_request or is_short_followup:
-
+    if is_meal_request:
         contextual_request = (
             f"{profile_context}\n\n"
-            f"Previous conversation: {recent_messages}\n\n"
+            f"Previous conversation: {recent_text}\n\n"
             f"User's latest request: {message}\n\n"
             "Generate the actual requested meal or recipe. "
-            "Include ingredients, quantities, instructions and "
-            "estimated nutrition when a recipe is requested."
+            "Do not ask unnecessary follow-up questions."
         )
-
         return create_meal_plan(contextual_request)
 
-    # 5. Define specialist tools for other nutrition requests.
+
+    # Each specialist tool is bound to the active username for this request.
     @tool
     def coach_tool(request: str):
-        """Handle nutrition questions, calculations and daily intake."""
+        """Handle nutrition questions, food logging and daily intake tracking."""
         return ask_coach(
             request,
             chat_history=history,
@@ -368,16 +217,17 @@ def chat_with_coach(message, chat_history=None, user_id="demo"):
 
     @tool
     def meal_planner_tool(request: str):
-        """Handle recipes, meal plans and cooking suggestions."""
+        """Handle personalized meal plans, recipes and substitutions."""
+
         contextual_request = (
-            f"{profile_context}\n\n"
-            f"Conversation: {history[-8:]}\n\n"
-            f"User request: {request}"
-        )
+           f"{profile_context}\n\n"
+           f"User ID: {user_id}\n"
+           f"Conversation context:\n{history[-8:]}\n\n"
+           f"User request: {request}"
+    )
 
         return create_meal_plan(contextual_request)
 
-    # 6. Run the main conversational agent.
     agent = create_agent(
         model=model,
         tools=[coach_tool, meal_planner_tool],
@@ -386,11 +236,7 @@ def chat_with_coach(message, chat_history=None, user_id="demo"):
 
     messages = [SystemMessage(content=profile_context)]
     messages.extend(history)
-    messages.append({
-        "role": "user",
-        "content": message
-    })
+    messages.append({"role": "user", "content": message})
 
     response = agent.invoke({"messages": messages})
-
     return response["messages"][-1].content
