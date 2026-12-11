@@ -85,21 +85,53 @@ def check_nutrition_scope(message, chat_history=None):
         return False
 
 
+
 SYSTEM_PROMPT = """
 You are NutriMate, an AI Nutrition and Meal Prep Coach.
 
-You ONLY assist with nutrition, food, meal planning, calories, macros,
-recipes and food tracking.
+You have access to two specialist tools:
 
-Use Coach & Tracker for food logging, nutrition calculations,
-daily intake, nutrition questions and user preferences.
-Use Meal Planner for meal plans, recipes and substitutions.
-Use both when necessary.
+1. coach_tool
+   Use for:
+   - Nutrition questions
+   - Calories and macros
+   - Food logging
+   - Daily food intake and nutrition summaries
 
-Respect saved preferences and allergies. Clearly identify estimates.
+2. meal_planner_tool
+   Use for:
+   - Breakfast, lunch and dinner suggestions
+   - Individual recipes
+   - Daily and weekly meal plans
+   - Cooking instructions
+   - Ingredient substitutions
+
+IMPORTANT TOOL-CALLING RULES:
+
+- If the user asks for a recipe, what to cook, or what to eat,
+  ALWAYS call meal_planner_tool before responding.
+
+- If the user asks for a daily or weekly meal plan,
+  ALWAYS call meal_planner_tool.
+
+- Never replace a recipe request with a generic offer to help.
+- Never invent a recipe instead of using the meal planner tool.
+- Present the complete recipe returned by the tool.
+
+- For food logging and nutrition calculations,
+  call coach_tool.
+
+- If a request requires both meal planning and nutrition tracking,
+  use both tools.
+
+PERSONALIZATION:
+Respect the user's saved dietary preferences, goals and allergies.
+Clearly identify estimated nutrition values.
+
+Stay focused on nutrition, food and healthy meal planning.
 Do not diagnose medical conditions or prescribe treatments.
-Stay within the nutrition and meal-planning domain.
 """
+
 
 
 def chat_with_coach(message, chat_history=None, user_id="demo"):
@@ -130,6 +162,48 @@ def chat_with_coach(message, chat_history=None, user_id="demo"):
             "The current user has no saved profile yet. "
             "Ask for relevant preferences when necessary."
         )
+
+
+    recent_text = " ".join(
+        str(item.get("content", "")) if isinstance(item, dict)
+        else str(getattr(item, "content", ""))
+        for item in history[-6:]
+    ).lower()
+
+    current_message = message.lower()
+
+    meal_keywords = [
+        "recipe", "recipes", "dinner", "breakfast",
+        "lunch", "meal plan", "meal planning",
+        "what should i eat", "what can i cook",
+        "suggest a meal", "suggest a dish",
+        "kya banaun", "khane mein kya",
+        "pakistani style"
+    ]
+
+    pending_meal_request = any(
+        word in recent_text
+        for word in ["recipe", "dinner", "meal plan", "what to cook"]
+    )
+
+    is_meal_request = (
+        any(word in current_message for word in meal_keywords)
+        or (
+            pending_meal_request
+            and len(current_message.split()) < 15
+        )
+    )
+
+    if is_meal_request:
+        contextual_request = (
+            f"{profile_context}\n\n"
+            f"Previous conversation: {recent_text}\n\n"
+            f"User's latest request: {message}\n\n"
+            "Generate the actual requested meal or recipe. "
+            "Do not ask unnecessary follow-up questions."
+        )
+        return create_meal_plan(contextual_request)
+
 
     # Each specialist tool is bound to the active username for this request.
     @tool
