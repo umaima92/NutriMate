@@ -96,6 +96,25 @@ docker run -p 8501:8501 --env-file .env nutrimate
 
 The application is deployed on Railway.
 
+## API Documentation
+
+NutriMate includes a REST API built using FastAPI.
+
+### Available Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/` | API information |
+| GET | `/health` | Health check |
+| GET | `/nutrition/{food_name}` | Retrieve food nutrition information |
+
+### Live API Links
+
+- [Swagger Documentation](https://lovely-determination-production-7f97024d.up.railway.app/docs)
+- [Health Check](https://lovely-determination-production-7f97024d.up.railway.app/health)
+- [OpenAPI Schema](https://lovely-determination-production-7f97024d.up.railway.app/openapi.json)
+
+
 **Live Demo:**  
 https://nutrimate-production-88c02d38.up.railway.app
 
